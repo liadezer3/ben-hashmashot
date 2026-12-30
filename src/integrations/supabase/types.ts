@@ -860,6 +860,55 @@ export type Database = {
         }
         Relationships: []
       }
+      shabbat_email_deliveries: {
+        Row: {
+          claimed_at: string
+          created_at: string
+          email_type: string
+          error_message: string | null
+          id: string
+          idempotency_key: string
+          provider_message_id: string | null
+          recipient_email: string
+          sent_at: string | null
+          status: string
+          updated_at: string
+          user_id: string | null
+          week_key: string
+        }
+        ComputedFields: never
+        Insert: {
+          claimed_at?: string
+          created_at?: string
+          email_type: string
+          error_message?: string | null
+          id?: string
+          idempotency_key: string
+          provider_message_id?: string | null
+          recipient_email: string
+          sent_at?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+          week_key: string
+        }
+        Update: {
+          claimed_at?: string
+          created_at?: string
+          email_type?: string
+          error_message?: string | null
+          id?: string
+          idempotency_key?: string
+          provider_message_id?: string | null
+          recipient_email?: string
+          sent_at?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string | null
+          week_key?: string
+        }
+        Relationships: []
+      }
       shabbat_invitations: {
         Row: {
           address: string | null
@@ -1318,6 +1367,16 @@ export type Database = {
       award_qualified_badges: {
         Args: Record<PropertyKey, never>
         Returns: string[]
+      }
+      claim_shabbat_email: {
+        Args: {
+          p_email_type: string
+          p_idempotency_key: string
+          p_recipient_email: string
+          p_user_id: string
+          p_week_key: string
+        }
+        Returns: string
       }
       create_bot_link_code: {
         Args: Record<PropertyKey, never>
