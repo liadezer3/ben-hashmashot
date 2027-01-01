@@ -15,7 +15,6 @@ const corsHeaders = {
 };
 
 const APP_URL = 'https://ben-hashmashot.lovable.app';
-const APP_LOGO_URL = 'https://ben-hashmashot.lovable.app/icon-512.png';
 
 interface PushSubscription {
   id: string;
@@ -127,7 +126,7 @@ async function getShabbatAndHolidayTimes(city: string = "Jerusalem"): Promise<{ 
     const holidays: HolidayInfo[] = [];
 
     for (const item of data.items || []) {
-      if (item.category === "candles") {
+      if (item.category === "candles" && getIsraelDateTimeParts(new Date(item.date)).dayOfWeek === 5) {
         const timeMatch = item.title?.match(/(\d{1,2}:\d{2})/);
         candleLighting = timeMatch ? timeMatch[1] : "";
         candleDate = item.date || "";
@@ -1224,7 +1223,7 @@ serve(async (req) => {
           const configuredMorning = pref.email_morning_time || '08:00';
           const morningHour = Number(configuredMorning.split(':')[0]);
           const morningTime = morningHour >= 0 && morningHour < 12 ? configuredMorning : '08:00';
-          if (shouldSendWeeklyEmail({ now, frequency: 'weekly', morningTime, isHolidayEve: false })) {
+          if (weekKey === israelParts.dateKey && shouldSendWeeklyEmail({ now, frequency: 'weekly', morningTime, isHolidayEve: false })) {
             addShabbatEmailJob(emailJobs, { ...baseJob, type: 'weekly' });
           }
           const reminder = getReminderTiming(shabbat.candle_lighting_date, 2, now);
