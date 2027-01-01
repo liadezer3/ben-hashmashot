@@ -10,7 +10,7 @@ import {
   getReminderTiming,
   shouldSendWeeklyEmail,
   type ShabbatEmailJob,
-} from "./shabbatEmail.ts";
+} from "../../supabase/functions/_shared/shabbatEmail.ts";
 
 const shabbatTimes = {
   candle_lighting_time: "15:58",
@@ -95,5 +95,53 @@ describe("Asia/Jerusalem scheduling", () => {
     expect(getReminderTiming(candle, 2, new Date("2027-01-01T11:57:00Z")).due).toBe(false);
     expect(getReminderTiming(candle, 2, new Date("2027-01-01T11:59:00Z")).due).toBe(false);
     expect(getReminderTiming(candle, 2, new Date("2027-01-01T10:00:00Z")).due).toBe(false);
+  });
+});
+
+
+describe("persistent delivery claims", () => {
+  it("sends once for three concurrent calls and a repeated invocation", async () => {
+    const { deliverShabbatEmail } = await import("../../supabase/functions/_shared/shabbatEmailDelivery.ts");
+    const claims = new Map<string, string>();
+    const accepted: string[] = [];
+    const sent: string[] = [];
+    const store = {
+      claim: async (key: string) => {
+        if (claims.has(key)) return null;
+        claims.set(key, "delivery-1");
+        return "delivery-1";
+      },
+      send: async (key: string) => { accepted.push(key); return "provider-1"; },
+      markSent: async (id: string) => { sent.push(id); },
+      markFailed: async () => { throw new Error("Unexpected failure"); },
+    };
+    const job: ShabbatEmailJob = {
+      userId: "user-a", email: "User@Example.com", type: "weekly", weekKey: "2027-01-01",
+      city: "Jerusalem", shabbatTimes, holidays: [], remainingMinutes: 120,
+    };
+    const results = await Promise.all([
+      deliverShabbatEmail(job, store),
+      deliverShabbatEmail({ ...job, email: "user@example.com" }, store),
+      deliverShabbatEmail(job, store),
+    ]);
+    expect(results.sort()).toEqual(["duplicate", "duplicate", "sent"]);
+    expect(await deliverShabbatEmail(job, store)).toBe("duplicate");
+    expect(accepted).toEqual(["shabbat:weekly:2027-01-01:user@example.com"]);
+    expect(sent).toEqual(["delivery-1"]);
+  });
+
+  it("does not contact the provider when the database cannot claim the mail", async () => {
+    const { deliverShabbatEmail } = await import("../../supabase/functions/_shared/shabbatEmailDelivery.ts");
+    let providerCalls = 0;
+    const job: ShabbatEmailJob = {
+      userId: "user-a", email: "user@example.com", type: "reminder", weekKey: "2027-01-01",
+      city: "Jerusalem", shabbatTimes, holidays: [], remainingMinutes: 120,
+    };
+    await expect(deliverShabbatEmail(job, {
+      claim: async () => { throw new Error("Database unavailable"); },
+      send: async () => { providerCalls++; return null; },
+      markSent: async () => {}, markFailed: async () => {},
+    })).rejects.toThrow("Database unavailable");
+    expect(providerCalls).toBe(0);
   });
 });

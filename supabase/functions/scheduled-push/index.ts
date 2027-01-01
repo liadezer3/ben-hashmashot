@@ -1,6 +1,13 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { israelZmanimParams } from "../_shared/israelZmanim.ts";
+import {
+  addShabbatEmailJob, createShabbatEmailHtml,
+  createShabbatEmailSubject, getIsraelDateTimeParts, getReminderTiming,
+  getShabbatWeekKey, normalizeEmail, normalizeParasha, shouldSendWeeklyEmail,
+  type ShabbatEmailJob,
+} from "../_shared/shabbatEmail.ts";
+import { deliverShabbatEmail } from "../_shared/shabbatEmailDelivery.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -128,7 +135,7 @@ async function getShabbatAndHolidayTimes(city: string = "Jerusalem"): Promise<{ 
         const timeMatch = item.title?.match(/(\d{1,2}:\d{2})/);
         havdalah = timeMatch ? timeMatch[1] : "";
       } else if (item.category === "parashat") {
-        parasha = item.hebrew || item.title || "";
+        parasha = normalizeParasha(item.hebrew || item.title || "");
       } else if (item.category === "holiday") {
         holidays.push({
           name: item.hebrew || item.title || "",
@@ -831,62 +838,8 @@ function createPushPayload(shabbatTimes: ShabbatTimes | null, city: string, noti
   });
 }
 
-function createEmailHtml(shabbatTimes: ShabbatTimes | null, city: string, notificationType: 'morning' | 'shabbat', hoursBeforeShabbat: number = 2, holidays: HolidayInfo[] = []): string {
-  const title = notificationType === 'morning' 
-    ? '🕯️ זמני שבת השבוע' 
-    : `⏰ שבת נכנסת בעוד ${hoursBeforeShabbat} שעות!`;
-  
-  const holidayHtml = holidays.length > 0 ? `
-    <div style="background: rgba(255,255,255,0.1); padding: 12px; border-radius: 8px; margin-top: 15px;">
-      <h3 style="margin: 0 0 10px 0; font-size: 16px;">📆 אירועים קרובים:</h3>
-      ${holidays.map(h => {
-        const icon = h.type === 'holiday' ? '🎉' : h.type === 'fast' ? '🕯️' : '🌙';
-        return `<p style="margin: 5px 0; font-size: 14px;">${icon} ${h.name}${h.time ? ` - סיום: ${h.time}` : ''}</p>`;
-      }).join('')}
-    </div>
-  ` : '';
-  
-  const promoFooter = `
-    <div style="margin-top: 30px; padding-top: 20px; border-top: 2px solid rgba(255,255,255,0.3);">
-      <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom: 15px;">
-        <tr>
-          <td align="center">
-            <img src="${APP_LOGO_URL}" alt="בין השמשות" width="80" height="80" style="border-radius: 50%; border: 3px solid rgba(255,255,255,0.5);" />
-          </td>
-        </tr>
-      </table>
-      <div style="text-align: center; color: rgba(255,255,255,0.95);">
-        <h3 style="margin: 10px 0 5px 0; font-size: 18px;">✨ בין השמשות - זמני שבת וחג ✨</h3>
-        <p style="margin: 5px 0; font-size: 14px; opacity: 0.9;">האפליקציה המשפחתית שלך לזמני שבת</p>
-        <a href="${APP_URL}" style="display: inline-block; padding: 10px 25px; background: rgba(255,255,255,0.25); color: white; text-decoration: none; border-radius: 25px; font-weight: bold; margin-top: 10px;">פתח את האפליקציה 🚀</a>
-      </div>
-    </div>
-  `;
-
-  if (shabbatTimes) {
-    return `
-      <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; background: linear-gradient(135deg, #D97706 0%, #92400E 100%); border-radius: 12px; color: white;">
-        <h1 style="margin: 0 0 20px 0;">${title}</h1>
-        <p style="font-size: 18px; margin-bottom: 15px; opacity: 0.95;">📖 פרשת ${shabbatTimes.parasha}</p>
-        <div style="background: rgba(255,255,255,0.15); padding: 15px; border-radius: 8px; margin-bottom: 15px;">
-          <p style="font-size: 18px; margin: 5px 0;">📍 ${city}</p>
-          <p style="font-size: 18px; margin: 5px 0;">🕯️ הדלקת נרות: <strong>${shabbatTimes.candle_lighting_time}</strong></p>
-          <p style="font-size: 18px; margin: 5px 0;">🌙 צאת שבת: <strong>${shabbatTimes.havdalah_time}</strong></p>
-        </div>
-        ${holidayHtml}
-        <p style="font-size: 16px; opacity: 0.9;">שבת שלום ומבורך! ✨</p>
-        ${promoFooter}
-      </div>
-    `;
-  }
-  
-  return `
-    <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; background: linear-gradient(135deg, #D97706 0%, #92400E 100%); border-radius: 12px; color: white;">
-      <h1 style="margin: 0 0 20px 0;">${title}</h1>
-      <p style="font-size: 16px;">שבת שלום!</p>
-      ${promoFooter}
-    </div>
-  `;
+function createEmailHtml(shabbatTimes: ShabbatTimes | null, city: string, notificationType: 'morning' | 'shabbat', hoursBeforeShabbat = 2, holidays: HolidayInfo[] = []): string {
+  return createShabbatEmailHtml(shabbatTimes, city, notificationType === 'morning' ? 'weekly' : 'reminder', hoursBeforeShabbat * 60, holidays);
 }
 
 // ========== MAIN HANDLER ==========
@@ -1142,12 +1095,13 @@ serve(async (req) => {
     
     // ========== AUTOMATED SCHEDULED NOTIFICATIONS ==========
     const now = new Date();
-    const israelTime = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
-    const currentHour = israelTime.getHours();
-    const currentMinute = israelTime.getMinutes();
-    const currentDayOfWeek = israelTime.getDay();
+    const israelParts = getIsraelDateTimeParts(now);
+    const currentHour = israelParts.hour;
+    const currentMinute = israelParts.minute;
+    const currentDayOfWeek = israelParts.dayOfWeek;
+    const israelTime = new Date(`${israelParts.dateKey}T12:00:00Z`);
     
-    console.log(`Running scheduled push check at ${israelTime.toISOString()}`);
+    console.log(`Running scheduled push check at ${now.toISOString()} (Asia/Jerusalem ${israelParts.dateKey})`);
     console.log(`Israel time: ${currentHour}:${currentMinute.toString().padStart(2, '0')}, Day: ${currentDayOfWeek}`);
 
     // Fetch upcoming holidays for date detection (using Jerusalem as default)
@@ -1250,10 +1204,37 @@ serve(async (req) => {
       return false;
     }
 
+    const emailJobs = new Map<string, ShabbatEmailJob>();
+
     // Check each user's preferences
     for (const pref of activePrefs) {
       const userCity = profileMap.get(pref.user_id)?.city || 'Jerusalem';
       const userPhone = pref.phone || profileMap.get(pref.user_id)?.phone;
+
+      if (pref.email_enabled && pref.email) {
+        const { shabbat, holidays } = await getShabbatAndHolidayTimes(userCity);
+        if (shabbat?.candle_lighting_date) {
+          const weekKey = getShabbatWeekKey(shabbat.candle_lighting_date, now);
+          const baseJob = {
+            userId: pref.user_id, email: pref.email, weekKey, city: userCity,
+            shabbatTimes: shabbat, holidays, remainingMinutes: 120,
+          };
+          // Shabbat mail is weekly regardless of legacy generic/daily settings.
+          // The requested morning time is used only if it is actually a morning hour.
+          const configuredMorning = pref.email_morning_time || '08:00';
+          const morningHour = Number(configuredMorning.split(':')[0]);
+          const morningTime = morningHour >= 0 && morningHour < 12 ? configuredMorning : '08:00';
+          if (shouldSendWeeklyEmail({ now, frequency: 'weekly', morningTime, isHolidayEve: false })) {
+            addShabbatEmailJob(emailJobs, { ...baseJob, type: 'weekly' });
+          }
+          const reminder = getReminderTiming(shabbat.candle_lighting_date, 2, now);
+          if (reminder.due && getIsraelDateTimeParts(new Date(shabbat.candle_lighting_date)).dayOfWeek === 5) {
+            addShabbatEmailJob(emailJobs, {
+              ...baseJob, type: 'reminder', remainingMinutes: reminder.remainingMinutes,
+            });
+          }
+        }
+      }
       
       // Calculate target day for this user (for email/push)
       const daysBeforeShabbat = pref.days_before_shabbat ?? 0;
@@ -1286,7 +1267,7 @@ serve(async (req) => {
           const shouldNotify = isBeforeShabbat(
             shabbat.candle_lighting_date,
             pref.hours_before_shabbat,
-            israelTime
+            now
           );
           if (shouldNotify) {
             usersToNotifyShabbat.push(pref.user_id);
@@ -1349,16 +1330,7 @@ serve(async (req) => {
       let smsError: string | null = null;
       let whatsappError: string | null = null;
 
-      // Email
-      if (pref.email_enabled && pref.email) {
-        const emailHtml = createEmailHtml(shabbatTimes, userCity, notificationType, hoursBeforeShabbat, holidays);
-        const subject = notificationType === 'morning' 
-          ? `🕯️ זמני שבת השבוע - פרשת ${shabbatTimes?.parasha || 'השבוע'}`
-          : `⏰ שבת נכנסת בעוד ${hoursBeforeShabbat} שעות!`;
-        
-        emailSent = await sendEmail(pref.email, subject, emailHtml);
-        if (emailSent) totalEmailsSent++;
-      }
+      // Scheduled emails are dispatched once from the independent emailJobs map.
 
       // Web Push
       if (pref.push_enabled && vapidPublicKey && vapidPrivateKey) {
@@ -1397,6 +1369,54 @@ serve(async (req) => {
           status: (emailSent || pushSent > 0 || smsSent || whatsappSent) ? 'sent' : 'failed'
         });
       }
+    }
+
+    // Deduplicated by normalized recipient + Friday date + weekly/reminder type.
+    for (const job of emailJobs.values()) {
+      const result = await deliverShabbatEmail(job, {
+        claim: async (key, delivery) => {
+          const { data, error } = await supabase.rpc('claim_shabbat_email', {
+            p_idempotency_key: key, p_user_id: delivery.userId,
+            p_recipient_email: delivery.email, p_email_type: delivery.type,
+            p_week_key: delivery.weekKey,
+          });
+          if (error) throw error;
+          return data;
+        },
+        send: async (key, delivery) => {
+          const resendApiKey = Deno.env.get('RESEND_API_KEY');
+          if (!resendApiKey) throw new Error('RESEND_API_KEY not configured');
+          const response = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`, 'Content-Type': 'application/json',
+              'Idempotency-Key': key,
+            },
+            body: JSON.stringify({
+              from: 'בין השמשות <onboarding@resend.dev>', to: [normalizeEmail(delivery.email)],
+              subject: createShabbatEmailSubject(delivery.type, delivery.shabbatTimes?.parasha || '', delivery.remainingMinutes),
+              html: createShabbatEmailHtml(delivery.shabbatTimes, delivery.city, delivery.type, delivery.remainingMinutes, delivery.holidays),
+            }),
+          });
+          if (!response.ok) throw new Error(`Resend error ${response.status}`);
+          const payload = await response.json();
+          return typeof payload.id === 'string' ? payload.id : null;
+        },
+        markSent: async (id, providerId) => {
+          const { error } = await supabase.from('shabbat_email_deliveries').update({
+            status: 'sent', sent_at: new Date().toISOString(), provider_message_id: providerId,
+          }).eq('id', id);
+          if (error) throw error;
+        },
+        markFailed: async (id, message) => {
+          const { error } = await supabase.from('shabbat_email_deliveries').update({
+            status: 'failed', error_message: message,
+          }).eq('id', id);
+          if (error) throw error;
+        },
+      });
+      if (result === 'sent') totalEmailsSent++;
+      console.log(`Shabbat email ${job.type}, week ${job.weekKey}: ${result}`);
     }
 
     // Send morning notifications
